@@ -128,6 +128,10 @@ export async function refreshSuggestions(tx: Tx) {
     .from(s.expenses)
     .where(and(eq(s.expenses.fundingSource, "llc_credit"), eq(s.expenses.status, "pending")));
   const legacyCardDebt = legacyCards > 0;
+  const ioCharges = await tx
+    .select({ amountCents: s.expenses.amountCents, fx: s.expenses.fxRateToUsd, date: s.expenses.expenseDate, description: s.expenses.description })
+    .from(s.expenses)
+    .where(and(eq(s.expenses.fundingSource, "llc_credit"), eq(s.expenses.status, "pending")));
 
   for (const item of pending) {
     const text = normName(`${item.counterparty ?? ""} ${item.description ?? ""}`);
@@ -152,7 +156,10 @@ export async function refreshSuggestions(tx: Tx) {
     //     pago). Solo si quedan cargos viejos de la IO por pagar, se liquida contra ellos.
     //     Va antes que las reglas aprendidas para corregir clasificaciones viejas.
     if (!sug && item.amountCents < 0 && CARD_PAYMENT.test(text)) {
-      sug = legacyCardDebt
+      const charge = ioCharges.find((e) => Math.round(e.amountCents * Number(e.fx)) === -item.amountCents && e.date <= item.postedOn && daysBetween(e.date, item.postedOn) <= 7);
+      sug = charge
+        ? { as: "card_payment", label: `Pago del cargo IO ya registrado: ${charge.description ?? "gasto"} (${charge.date})` }
+        : legacyCardDebt
         ? { as: "card_payment", label: "Pago de la tarjeta Mercury IO (liquida cargos ya registrados)" }
         : { as: "expense", label: "Cargo de la tarjeta IO: es el gasto. Elige categoría y escribe qué fue (ej. Loom)" };
     }
@@ -278,6 +285,26 @@ export async function resolveInboxItem(tx: Tx, id: string, r: Resolution, userId
       throw new Error(
         `Esto ya está registrado: "${twin.description ?? "movimiento"}" del ${twin.date} por el mismo monto. Elige "Ya está registrado (solo enlazar)" para no duplicarlo.`
       );
+    }
+    // Débito IO AUTOPAY: si ya registraste ese cargo con la tarjeta IO, es su pago, no otro gasto.
+    if (i.amountCents < 0 && CARD_PAYMENT.test(normName(`${i.counterparty ?? ""} ${i.description ?? ""}`))) {
+      const [charge] = await tx
+        .select({ date: s.expenses.expenseDate, description: s.expenses.description, status: s.expenses.status })
+        .from(s.expenses)
+        .where(
+          and(
+            eq(s.expenses.fundingSource, "llc_credit"),
+            eq(s.expenses.amountCents, -i.amountCents),
+            sql`${s.expenses.expenseDate} between ${i.postedOn}::date - 7 and ${i.postedOn}::date`
+          )
+        )
+        .limit(1);
+      if (charge) {
+        throw new Error(
+          `Este débito paga el cargo de la tarjeta IO "${charge.description ?? "gasto"}" del ${charge.date}, que ya está registrado. ` +
+            (charge.status === "pending" ? `Elige "Pago de tarjeta" para no duplicarlo.` : `Elige "Ignorar" o "Ya está registrado": el gasto ya existe.`)
+        );
+      }
     }
     const [a] = await tx.select().from(s.financialAccounts).where(eq(s.financialAccounts.id, i.accountId));
     const [row] = await tx

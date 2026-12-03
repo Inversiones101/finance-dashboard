@@ -7,7 +7,7 @@ import { eq } from "drizzle-orm";
 import * as s from "@/db/schema";
 import { seed } from "@/db/seed";
 import type { BankClient, MercuryTransaction } from "@/lib/mercury/client";
-import { acceptAllSuggestions, resolveInboxItem, syncBank, type Suggestion } from "@/lib/services/bank-sync";
+import { acceptAllSuggestions, refreshSuggestions, resolveInboxItem, syncBank, type Suggestion } from "@/lib/services/bank-sync";
 import { accountBalanceCents, assertNotAlreadyFromBank, chargeSubscription, deleteExpense, saveExpense, saveRevenue, type Tx } from "@/lib/services/ledger";
 import { loadFinanceData } from "@/lib/data/finance-data";
 import { computeBalanceSheet } from "@/lib/finance/engine";
@@ -171,14 +171,40 @@ describe("pago diario de la tarjeta Mercury IO desde Checking", () => {
     });
     await syncBank(db, fake({ "m-chk": [t("io3", -24, "2026-10-13", "Mercury Credit")] }), "2026-10-13");
     const [item] = await inbox();
-    // Simula la clasificación vieja como gasto, con su sugerencia guardada.
-    await resolveInboxItem(db, item.id, { as: "expense", categoryId: software.id, description: "Loom" }, null);
-    await db.update(s.bankInbox).set({ suggestion: { as: "expense", categoryId: software.id, label: "vieja" } }).where(eq(s.bankInbox.id, item.id));
-    const [dup] = await db.select().from(s.expenses).where(eq(s.expenses.expenseDate, "2026-10-13"));
-    await deleteExpense(db, dup.id);
+    // Simula una clasificación vieja como gasto (de antes del bloqueo), con su sugerencia guardada.
+    await db.update(s.bankInbox).set({ status: "classified", suggestion: { as: "expense", categoryId: software.id, label: "vieja" } }).where(eq(s.bankInbox.id, item.id));
+    await db.update(s.bankInbox).set({ status: "pending" }).where(eq(s.bankInbox.id, item.id));
+    await refreshSuggestions(db);
     const [again] = await inbox();
     expect(again.status).toBe("pending");
     expect((again.suggestion as Suggestion).as).toBe("card_payment");
+  });
+});
+
+describe("cargo IO + IO AUTOPAY no se duplican", () => {
+  it("no deja clasificar el AUTOPAY como gasto si el cargo IO ya está registrado", async () => {
+    const [software] = await db.select().from(s.categories).where(eq(s.categories.kind, "opex")).limit(1);
+    const [io] = await db.select().from(s.financialAccounts).where(eq(s.financialAccounts.name, "Mercury IO"));
+    await db.update(s.financialAccounts).set({ status: "active" }).where(eq(s.financialAccounts.id, io.id));
+    await saveExpense(db, {
+      expenseDate: "2026-10-19", description: "Claude Pro", categoryId: software.id, vendorId: null, frequency: "monthly", currency: "USD",
+      amountCents: 2000, paymentAccountId: io.id, status: "pending", dueDate: null, paidOn: null, notes: null,
+    });
+    await syncBank(db, fake({ "m-chk": [t("ap1", -20, "2026-10-21", "Mercury Credit IO AUTOPAY")] }), "2026-10-21");
+    const [item] = await inbox();
+    expect((item.suggestion as Suggestion).as).toBe("card_payment");
+    await expect(resolveInboxItem(db, item.id, { as: "expense", categoryId: software.id, description: "Claude Pro" }, null)).rejects.toThrow(/tarjeta IO/);
+  });
+
+  it("no deja registrar el cargo con la IO si su AUTOPAY ya se guardó como gasto", async () => {
+    const [software] = await db.select().from(s.categories).where(eq(s.categories.kind, "opex")).limit(1);
+    const [io] = await db.select().from(s.financialAccounts).where(eq(s.financialAccounts.name, "Mercury IO"));
+    await db.update(s.financialAccounts).set({ status: "active" }).where(eq(s.financialAccounts.id, io.id));
+    await syncBank(db, fake({ "m-chk": [t("ap2", -17, "2026-10-30", "Mercury Credit IO AUTOPAY")] }), "2026-10-30");
+    const [item] = await inbox();
+    await resolveInboxItem(db, item.id, { as: "expense", categoryId: software.id, description: "Manychat" }, null);
+    const { assertNotAlreadyFromBank } = await import("@/lib/services/ledger");
+    await expect(assertNotAlreadyFromBank(db, io.id, -1700, "2026-10-28")).rejects.toThrow(/ya está registrado/);
   });
 });
 

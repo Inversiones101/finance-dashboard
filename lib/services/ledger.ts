@@ -702,6 +702,31 @@ export async function reconcile(tx: Tx, r: { accountId: string; date: string; st
 export async function assertNotAlreadyFromBank(tx: Tx, accountId: string | null | undefined, signedCents: number, date: string) {
   if (!accountId || !signedCents) return;
   const a = await account(tx, accountId);
+  if (a.type === "credit_card" && a.owner === "llc" && signedCents < 0) {
+    // Cargo con la IO: Mercury lo cobra de Checking (IO AUTOPAY) a los pocos días. Si ese débito ya
+    // se clasificó como gasto, registrar el cargo de la tarjeta lo duplica.
+    const [paid] = await tx
+      .select({ date: s.bankInbox.postedOn, description: s.cashMovements.description })
+      .from(s.bankInbox)
+      .innerJoin(s.cashMovements, eq(s.cashMovements.id, s.bankInbox.cashMovementId))
+      .where(
+        and(
+          eq(s.bankInbox.amountCents, signedCents),
+          eq(s.cashMovements.type, "expense_payment"),
+          sql`${s.bankInbox.postedOn} between ${date}::date and ${date}::date + 7`,
+          sql`lower(coalesce(${s.bankInbox.counterparty}, '') || ' ' || coalesce(${s.bankInbox.description}, '')) ~ 'mercury (credit|io)|autopay'`
+        )
+      )
+      .limit(1);
+    if (paid) {
+      const usd = (Math.abs(signedCents) / 100).toLocaleString("en-US", { style: "currency", currency: "USD" });
+      throw new Error(
+        `Ese cargo de ${usd} ya está registrado: Mercury lo cobró de Checking el ${paid.date} (IO AUTOPAY) y se guardó como "${paid.description ?? "gasto"}". ` +
+          `No lo registres otra vez con la tarjeta: así se duplica. Si el nombre está mal, edita ese gasto.`
+      );
+    }
+    return;
+  }
   if (a.type !== "checking" && a.type !== "savings") return;
   const [dup] = await tx
     .select({ date: s.cashMovements.movementDate, description: s.cashMovements.description })
