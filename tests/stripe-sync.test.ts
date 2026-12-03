@@ -25,6 +25,7 @@ const gw = (over: Partial<StripeGateway> = {}): StripeGateway => ({
   balance: async () => ({ availableCents: 0, pendingCents: 0 }),
   paidInvoices: async function* () {},
   payouts: async function* () {},
+  feeCharges: async function* () {},
   cancelSubscriptionAt: async () => {},
   ...over,
 });
@@ -184,6 +185,24 @@ describe("Stripe: plan anual de $199 en 3 cuotas", () => {
     const [inst] = await db.select().from(s.contractInstallments);
     expect(inst.status).toBe("reembolsada");
     expect(await tasks("review_access")).toHaveLength(1);
+  });
+
+  it("las comisiones aparte de Stripe (Billing, Tax) bajan el saldo de Stripe y son costo de ventas, sin duplicar", async () => {
+    const { importStripeFees, stripeAccountId } = await import("@/lib/services/stripe-sync");
+    const { accountBalanceCents } = await import("@/lib/services/ledger");
+    const stripe = await stripeAccountId(db);
+    const before = await accountBalanceCents(db, stripe, "2026-11-30");
+    const fees = gw({
+      feeCharges: async function* () {
+        yield { id: "txn_b1", date: "2026-11-02", amountCents: 92, description: "Billing - Usage Fee" };
+        yield { id: "txn_t1", date: "2026-11-27", amountCents: 278, description: "Automatic Taxes" };
+      },
+    });
+    expect(await importStripeFees(db, fees, 0)).toBe(2);
+    expect(await importStripeFees(db, fees, 0)).toBe(0);
+    expect(await accountBalanceCents(db, stripe, "2026-11-30")).toBe(before - 370);
+    const rows = await db.select().from(s.expenses).where(eq(s.expenses.paymentAccountId, stripe));
+    expect(rows.map((r) => r.amountCents).sort()).toEqual([278, 92]);
   });
 
   it("importar el historial no duplica lo que ya llegó por webhook", async () => {

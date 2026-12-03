@@ -393,7 +393,7 @@ export async function bankAlerts(tx: Tx): Promise<{ severity: "warning" | "info"
   }
   if (n > 0) out.push({ severity: "info", title: `${n} movimiento${n === 1 ? "" : "s"} de Mercury por clasificar`, detail: "No cuentan en tus libros hasta que los confirmes.", href: "/cuentas" });
   for (const { st, name } of latest.values()) {
-    const diff = st.closingBalanceCents - (st.computedBalanceCents ?? 0);
+    const diff = st.closingBalanceCents - (await accountBalanceCents(tx, st.accountId, st.statementDate)); // libros en vivo
     if (diff === 0) continue;
     out.push({
       severity: "warning",

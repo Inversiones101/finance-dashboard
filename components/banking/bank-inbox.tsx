@@ -20,6 +20,7 @@ import * as s from "@/db/schema";
 import type { FormOptions } from "@/lib/data/options";
 import { mercuryConfigured } from "@/lib/mercury/client";
 import type { InboxAs, Suggestion } from "@/lib/services/bank-sync";
+import { accountBalanceCents, type Tx } from "@/lib/services/ledger";
 import { acceptAllSuggestionsAction, acceptSuggestionAction, resolveInboxAction, syncBankAction } from "@/lib/actions/bank-sync";
 import { formatDate, formatMoney } from "@/lib/format";
 import { Button } from "@/components/ui/button";
@@ -94,7 +95,10 @@ export async function BankInbox({ o, canWrite }: { o: FormOptions; canWrite: boo
   const accountName = new Map(o.accounts.map((a) => [a.id, a.name]));
   const latest = new Map<string, (typeof statements)[number]>();
   for (const st of statements) if (!latest.has(st.accountId)) latest.set(st.accountId, st);
-  const balances = [...latest.values()];
+  // Libros en vivo a la fecha del saldo del banco (no la foto de la sincronización de la mañana).
+  const balances = await Promise.all(
+    [...latest.values()].map(async (st) => ({ ...st, computedBalanceCents: await accountBalanceCents(db as unknown as Tx, st.accountId, st.statementDate) }))
+  );
   const withSuggestion = items.filter((i) => {
     const sug = i.suggestion as Suggestion | null;
     return sug && !(sug.as === "expense" && !sug.categoryId);

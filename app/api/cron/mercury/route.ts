@@ -2,7 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { getDb } from "@/db/client";
 import { mercuryClient, mercuryConfigured } from "@/lib/mercury/client";
 import { accountBalanceCents, audit, type Tx } from "@/lib/services/ledger";
-import { escalateOverdue, storeStripeBalance, stripeAccountId } from "@/lib/services/stripe-sync";
+import { escalateOverdue, importStripeFees, storeStripeBalance, stripeAccountId } from "@/lib/services/stripe-sync";
 import { stripeConfigured, stripeGateway } from "@/lib/stripe/client";
 import { syncBank } from "@/lib/services/bank-sync";
 import { syncListPrices } from "@/lib/services/pricing";
@@ -23,6 +23,7 @@ export async function GET(req: Request) {
   if (stripeConfigured()) {
     await db.transaction(async (t) => {
       const tx = t as unknown as Tx;
+      await importStripeFees(tx, stripeGateway(), Math.floor(Date.parse("2026-01-01T00:00:00Z") / 1000));
       await storeStripeBalance(tx, stripeGateway(), todayIn(), await accountBalanceCents(tx, await stripeAccountId(tx), todayIn()));
     }).catch((e) => console.error("stripe balance", e instanceof Error ? e.message : e));
   }

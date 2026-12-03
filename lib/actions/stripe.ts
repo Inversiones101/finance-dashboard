@@ -3,7 +3,7 @@
 import { z } from "zod";
 import { stripeConfigured, stripeGateway } from "@/lib/stripe/client";
 import { accountBalanceCents } from "@/lib/services/ledger";
-import { importStripeHistory, storeStripeBalance, stripeAccountId } from "@/lib/services/stripe-sync";
+import { importStripeFees, importStripeHistory, storeStripeBalance, stripeAccountId } from "@/lib/services/stripe-sync";
 import { completeAccessTask, dismissAccessTask, setConfirmedLevel } from "@/lib/services/access-tasks";
 import { todayIn } from "@/lib/today";
 import { mutate } from "./mutate";
@@ -18,6 +18,7 @@ export async function importStripeHistoryAction(): Promise<ActionResult> {
     const today = todayIn();
     const gw = stripeGateway();
     const r = await importStripeHistory(tx, gw, Math.floor(Date.parse("2026-01-01T00:00:00Z") / 1000), today);
+    await importStripeFees(tx, gw, Math.floor(Date.parse("2026-01-01T00:00:00Z") / 1000));
     await storeStripeBalance(tx, gw, today, await accountBalanceCents(tx, await stripeAccountId(tx), today));
     return { message: `Stripe: ${r.invoices} cobros y ${r.payouts} payouts revisados (sin duplicar)`, diff: r };
   });

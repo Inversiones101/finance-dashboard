@@ -434,6 +434,27 @@ export async function importStripeHistory(tx: Tx, gw: StripeGateway, sinceUnix: 
   return { invoices, payouts };
 }
 
+/**
+ * Comisiones que Stripe cobra aparte de cada venta (Billing 0.7%, Tax 0.5%…): se descuentan del
+ * saldo de Stripe y son costo de ventas. Seguro de repetir: cada una se guarda con su id de Stripe.
+ */
+export async function importStripeFees(tx: Tx, gw: StripeGateway, sinceUnix: number) {
+  const accountId = await stripeAccountId(tx);
+  let added = 0;
+  for await (const f of gw.feeCharges(sinceUnix)) {
+    const [seen] = await tx.select({ id: s.cashMovements.id }).from(s.cashMovements).where(eq(s.cashMovements.externalId, f.id));
+    if (seen) continue;
+    const categoryId = await categoryByName(tx, "cogs", "Comisiones de Stripe");
+    const expenseId = await saveExpense(tx, {
+      expenseDate: f.date, description: `Stripe: ${f.description}`.slice(0, 200), categoryId, vendorId: null, frequency: "one_time", currency: "USD",
+      amountCents: f.amountCents, paymentAccountId: accountId, status: "paid", dueDate: null, paidOn: f.date, notes: null,
+    });
+    await tx.update(s.cashMovements).set({ externalId: f.id }).where(eq(s.cashMovements.expenseId, expenseId));
+    added++;
+  }
+  return added;
+}
+
 export async function latestStripeBalance(tx: Tx) {
   const [row] = await tx.select().from(s.settings).where(eq(s.settings.key, "stripe_balance"));
   return (row?.value as { availableCents: number; pendingCents: number; at: string } | undefined) ?? null;

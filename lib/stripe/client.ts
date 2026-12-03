@@ -14,6 +14,8 @@ export interface StripeGateway {
   /** Para importar el historial: facturas pagadas y payouts desde una fecha (segundos Unix). */
   paidInvoices(sinceUnix: number): AsyncIterable<Stripe.Invoice>;
   payouts(sinceUnix: number): AsyncIterable<Stripe.Payout>;
+  /** Cargos que Stripe descuenta del saldo aparte de cada cobro (Billing, Tax, Radar…). */
+  feeCharges(sinceUnix: number): AsyncIterable<{ id: string; date: string; amountCents: number; description: string }>;
   /** Programa el fin de una suscripción en cuotas (solo si STRIPE_LIMIT_INSTALLMENTS=1). */
   cancelSubscriptionAt(subscriptionId: string, cancelAtUnix: number): Promise<void>;
 }
@@ -29,6 +31,9 @@ export function stripeSdk() {
   sdk ??= new Stripe(process.env.STRIPE_SECRET_KEY, { maxNetworkRetries: 2, appInfo: { name: "Inversiones 101 Finanzas" } });
   return sdk;
 }
+
+/** Tipos de balance transaction que son cobros de Stripe a la LLC (no ventas ni payouts). */
+const STRIPE_FEE_TYPES = new Set(["stripe_fee", "tax_fee", "stripe_fx_fee"]);
 
 const usd = (list: { amount: number; currency: string }[]) => list.filter((x) => x.currency === "usd").reduce((a, x) => a + x.amount, 0);
 
@@ -58,6 +63,12 @@ export function stripeGateway(): StripeGateway {
     },
     async *payouts(sinceUnix) {
       for await (const p of s.payouts.list({ created: { gte: sinceUnix }, limit: 100 })) yield p;
+    },
+    async *feeCharges(sinceUnix) {
+      for await (const bt of s.balanceTransactions.list({ created: { gte: sinceUnix }, limit: 100 })) {
+        if (bt.currency !== "usd" || !STRIPE_FEE_TYPES.has(bt.type) || bt.net === 0) continue;
+        yield { id: bt.id, date: new Date(bt.created * 1000).toISOString().slice(0, 10), amountCents: -bt.net, description: bt.description ?? bt.type };
+      }
     },
     async cancelSubscriptionAt(subscriptionId, cancelAtUnix) {
       await s.subscriptions.update(subscriptionId, { cancel_at: cancelAtUnix, proration_behavior: "none" });
