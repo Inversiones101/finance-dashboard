@@ -64,6 +64,7 @@ export type FinanceData = {
     fundingSource: FundingSource;
     paymentAccountId: string | null;
     dueDate: string | null;
+    paidOn?: string | null;
     status: "pending" | "paid" | "financed" | "void";
     contractId: string | null;
     productId?: string | null;
@@ -214,6 +215,7 @@ type Lines = {
   interest: number;
   other: number; // otros ingresos (+) / gastos (−)
   preOperating: number; // gastos de puesta en marcha (ASC 720-15: gasto del periodo en que ocurren)
+  serviceContracts: number; // parte de cogs + opex que viene de contratos temporales (con periodo de servicio)
   ebt: number;
   taxes: number;
   netProfit: number;
@@ -335,7 +337,7 @@ function makePnl(data: FinanceData) {
       otherByType: new Map(),
     };
     let returns = 0;
-    let gross = 0, processorFees = 0, affiliateFees = 0, cogs = 0, opex = 0, depreciation = 0, interest = 0, taxes = 0, other = 0, preOperating = 0, expenseCount = 0;
+    let gross = 0, processorFees = 0, affiliateFees = 0, cogs = 0, opex = 0, depreciation = 0, interest = 0, taxes = 0, other = 0, preOperating = 0, expenseCount = 0, serviceContracts = 0;
 
     for (const r of revenues) {
       const product = (r.productId && productName.get(r.productId)) || cat.get(r.categoryId)?.name || "Sin producto";
@@ -359,9 +361,11 @@ function makePnl(data: FinanceData) {
           preOperating += part.cents;
           add(d.preOperatingByCategory, name, part.cents);
         } else if (c?.kind === "cogs") {
+          serviceContracts += part.cents;
           cogs += part.cents;
           add(d.cogsByCategory, name, part.cents);
         } else {
+          serviceContracts += part.cents;
           opex += part.cents;
           add(d.opexByCategory, name, part.cents);
         }
@@ -426,7 +430,7 @@ function makePnl(data: FinanceData) {
     // Se muestra aparte (memo) y en el balance reduce el capital directamente.
     const ebt = ebit - interest + other;
     const netProfit = ebt - taxes;
-    return { gross, returns, processorFees, affiliateFees, revenue, cogs, grossProfit, opex, ebitda, depreciation, ebit, interest, other, preOperating, ebt, taxes, netProfit, expenseCount, detail: d };
+    return { gross, returns, processorFees, affiliateFees, revenue, cogs, grossProfit, opex, ebitda, depreciation, ebit, interest, other, preOperating, serviceContracts, ebt, taxes, netProfit, expenseCount, detail: d };
   };
 }
 
@@ -554,7 +558,8 @@ export function computeCommunity(data: FinanceData, opts: EngineOptions & { look
   const contribution = arpu !== null ? arpu * (1 - feeRate) * (grossMargin ?? 1) : null; // lo que deja cada miembro al mes
 
   // Punto de equilibrio: costos fijos del mes (gastos operativos + costos directos) ÷ lo que deja cada miembro.
-  const fixedCosts = (pnl.opex + pnl.cogs + pnl.depreciation + pnl.interest) / months;
+  // Sin contratos temporales (ej. una mentoría con fecha de fin): no son costo recurrente.
+  const fixedCosts = (pnl.opex + pnl.cogs + pnl.depreciation + pnl.interest - pnl.serviceContracts) / months;
   const contributionForBreakEven = arpu !== null ? arpu * (1 - feeRate) : null;
   const membersNeeded = contributionForBreakEven && fixedCosts > 0 ? Math.ceil(fixedCosts / contributionForBreakEven) : null;
 
@@ -863,8 +868,10 @@ export function computeDashboard(data: FinanceData, opts: EngineOptions) {
 
   // ── Burn & runway (sobre la caja bancaria) ──────────────────────────────────
   const burnWindow = series.slice(-burnLookbackMonths);
-  const grossBurn = burnWindow.length ? sum(burnWindow.map(totalCosts)) / burnWindow.length : 0;
-  const netBurn = burnWindow.length ? Math.max(0, sum(burnWindow.map((m) => totalCosts(m) - m.revenue)) / burnWindow.length) : 0;
+  // Burn recurrente: sin contratos temporales (ej. una mentoría con fecha de fin).
+  const recurringCosts = (l: Lines) => totalCosts(l) - l.serviceContracts;
+  const grossBurn = burnWindow.length ? sum(burnWindow.map(recurringCosts)) / burnWindow.length : 0;
+  const netBurn = burnWindow.length ? Math.max(0, sum(burnWindow.map((m) => recurringCosts(m) - m.revenue)) / burnWindow.length) : 0;
   const runwayMonths = netBurn > 0 ? (cashTotal + platformTotal) / netBurn : null;
 
   // ── Pasivos y compromisos de la LLC ─────────────────────────────────────────
@@ -1356,7 +1363,15 @@ export function computeBalanceSheet(data: FinanceData, { asOf, hnlPerUsd }: { as
   const pending = data.expenses.filter((e) => e.date <= asOf && e.status === "pending" && e.fundingSource !== "owner_personal");
   const cards = llc
     .filter((a) => a.type === "credit_card")
-    .map((a) => ({ name: a.name, amount: sum(pending.filter((e) => e.paymentAccountId === a.id && e.fundingSource === "llc_credit").map((e) => usd(e.amountCents, e.fxRateToUsd))) }))
+    .map((a) => ({
+      name: a.name,
+      // Un cargo con tarjeta se debe hasta el día en que se paga (aunque hoy ya figure como pagado).
+      amount: sum(
+        data.expenses
+          .filter((e) => e.paymentAccountId === a.id && e.fundingSource === "llc_credit" && e.date <= asOf && (e.status === "pending" || (e.status === "paid" && !!e.paidOn && e.paidOn > asOf)))
+          .map((e) => usd(e.amountCents, e.fxRateToUsd))
+      ),
+    }))
     .filter((x) => x.amount !== 0);
   const payables = sum(pending.filter((e) => e.fundingSource === "llc_cash").map((e) => usd(e.amountCents, e.fxRateToUsd)));
   const debts = data.debts
@@ -1395,7 +1410,8 @@ export function computeBalanceSheet(data: FinanceData, { asOf, hnlPerUsd }: { as
         );
 
   // Patrimonio
-  const lines = makePnl(data);
+  // Servicios contratados reconocidos hasta la fecha del balance (igual que el prepago del activo).
+  const lines = makePnl({ ...data, asOf: data.asOf && data.asOf < asOf ? data.asOf : asOf });
   const history = lines((d) => d <= asOf);
   const preOperating = history.preOperating;
   const retained = history.netProfit; // incluye la puesta en marcha (gasto del periodo)

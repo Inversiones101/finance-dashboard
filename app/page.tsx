@@ -181,7 +181,7 @@ export default async function DashboardPage() {
           icon={BadgePercent}
           trend={kpis.netMargin === null ? "flat" : kpis.netMargin >= 0 ? "up" : "down"}
         />
-        <KpiTile label="Burn rate" value={formatUSD(kpis.grossBurn)} hint="Gasto mensual promedio" icon={Flame} dot="var(--money-out)" />
+        <KpiTile label="Burn rate" value={formatUSD(kpis.grossBurn)} hint="Gasto mensual recurrente (sin contratos temporales)" icon={Flame} dot="var(--money-out)" />
         <KpiTile
           label="Burn neto"
           value={formatUSD(kpis.netBurn)}

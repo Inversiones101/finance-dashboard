@@ -76,6 +76,7 @@ export async function loadFinanceData(db: AnyDb): Promise<FinanceData> {
       fundingSource: e.fundingSource,
       paymentAccountId: e.paymentAccountId,
       dueDate: e.dueDate,
+      paidOn: e.paidOn,
       status: e.status,
       contractId: e.contractId,
       productId: e.productId,

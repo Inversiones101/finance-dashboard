@@ -62,7 +62,7 @@ describe("contrato con periodo de servicio (US GAAP)", () => {
 
     const pnl = computePnlReport(data, { from: "2026-08", to: "2026-12", granularity: "month" }).total;
     expect(Math.round((pnl.preOperating + pnl.opex + pnl.cogs) * 100)).toBeGreaterThanOrEqual(773_000);
-    for (const asOf of ["2026-08-31", "2026-09-30", "2026-10-31", "2026-12-31"]) {
+    for (const asOf of ["2026-08-20", "2026-08-31", "2026-09-30", "2026-10-15", "2026-10-31", "2026-12-31"]) {
       expect(computeBalanceSheet(data, { asOf, hnlPerUsd: 25 }).difference).toBeCloseTo(0, 2);
     }
   });
