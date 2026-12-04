@@ -20,6 +20,7 @@ import type { StripeGateway } from "@/lib/stripe/client";
 import { installmentLimitEnabled } from "@/lib/stripe/client";
 import { addMonthsToDate, categoryByName, saveExpense, saveRevenue, syncRevenue, type Tx } from "./ledger";
 import { cancelMember, saveMember } from "./members";
+import { closedThrough } from "./month-close";
 
 export const GRACE_DAYS = 7;
 const TZ = "America/Tegucigalpa";
@@ -440,14 +441,22 @@ export async function importStripeHistory(tx: Tx, gw: StripeGateway, sinceUnix: 
  */
 export async function importStripeFees(tx: Tx, gw: StripeGateway, sinceUnix: number) {
   const accountId = await stripeAccountId(tx);
+  const closed = await closedThrough(tx);
   let added = 0;
   for await (const f of gw.feeCharges(sinceUnix)) {
     const [seen] = await tx.select({ id: s.cashMovements.id }).from(s.cashMovements).where(eq(s.cashMovements.externalId, f.id));
     if (seen) continue;
     const categoryId = await categoryByName(tx, "cogs", "Comisiones de Stripe");
+    // Mes ya cerrado: no se reabre; la comisión (pequeña) se registra el primer día del mes abierto.
+    let date = f.date;
+    if (closed && date.slice(0, 7) <= closed) {
+      const [y, m] = closed.split("-").map(Number);
+      date = m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, "0")}-01`;
+    }
     const expenseId = await saveExpense(tx, {
-      expenseDate: f.date, description: `Stripe: ${f.description}`.slice(0, 200), categoryId, vendorId: null, frequency: "one_time", currency: "USD",
-      amountCents: f.amountCents, paymentAccountId: accountId, status: "paid", dueDate: null, paidOn: f.date, notes: null,
+      expenseDate: date, description: `Stripe: ${f.description}`.slice(0, 200), categoryId, vendorId: null, frequency: "one_time", currency: "USD",
+      amountCents: f.amountCents, paymentAccountId: accountId, status: "paid", dueDate: null, paidOn: date,
+      notes: date === f.date ? null : `Cobrada por Stripe el ${f.date}; ese mes ya estaba cerrado.`,
     });
     await tx.update(s.cashMovements).set({ externalId: f.id }).where(eq(s.cashMovements.expenseId, expenseId));
     added++;

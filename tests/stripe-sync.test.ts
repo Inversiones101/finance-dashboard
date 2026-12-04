@@ -205,6 +205,15 @@ describe("Stripe: plan anual de $199 en 3 cuotas", () => {
     expect(rows.map((r) => r.amountCents).sort()).toEqual([278, 92]);
   });
 
+  it("una comisión de Stripe de un mes cerrado se registra en el primer mes abierto", async () => {
+    const { importStripeFees } = await import("@/lib/services/stripe-sync");
+    await db.insert(s.settings).values({ key: "books_closed_through", value: "2026-10" }).onConflictDoUpdate({ target: s.settings.key, set: { value: "2026-10" } });
+    const fees = gw({ feeCharges: async function* () { yield { id: "txn_old", date: "2026-10-20", amountCents: 50, description: "Billing" }; } });
+    expect(await importStripeFees(db, fees, 0)).toBe(1);
+    const [row] = await db.select().from(s.expenses).where(eq(s.expenses.amountCents, 50));
+    expect(row.expenseDate).toBe("2026-11-01");
+  });
+
   it("importar el historial no duplica lo que ya llegó por webhook", async () => {
     await handleStripeEvent(db, event("invoice.paid", invoice("in_1", "2026-10-10")), gw(), "2026-10-10");
     const history = gw({
