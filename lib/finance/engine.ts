@@ -1411,7 +1411,7 @@ export function computeBalanceSheet(data: FinanceData, { asOf, hnlPerUsd }: { as
 
   // Patrimonio
   // Servicios contratados reconocidos hasta la fecha del balance (igual que el prepago del activo).
-  const lines = makePnl({ ...data, asOf: data.asOf && data.asOf < asOf ? data.asOf : asOf });
+  const lines = makePnl({ ...data, asOf });
   const history = lines((d) => d <= asOf);
   const preOperating = history.preOperating;
   const retained = history.netProfit; // incluye la puesta en marcha (gasto del periodo)
