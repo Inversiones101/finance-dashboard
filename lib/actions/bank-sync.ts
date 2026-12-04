@@ -6,15 +6,26 @@ import * as s from "@/db/schema";
 import { mercuryClient } from "@/lib/mercury/client";
 import { acceptAllSuggestions, resolveInboxItem, syncBank, type Suggestion } from "@/lib/services/bank-sync";
 import { todayIn } from "@/lib/today";
+import { stripeConfigured, stripeGateway } from "@/lib/stripe/client";
+import { importStripeFees, storeStripeBalance, stripeAccountId } from "@/lib/services/stripe-sync";
+import { accountBalanceCents } from "@/lib/services/ledger";
 import { checkbox, mutate } from "./mutate";
 import { fail, parseForm, zId, zOptId, zOptText, type ActionResult } from "./result";
 
 export async function syncBankAction(): Promise<ActionResult> {
   return mutate("banking", "write", "bank_inbox", "sync", async (tx) => {
     const r = await syncBank(tx, mercuryClient(), todayIn());
+    // Stripe también: sus comisiones aparte y su saldo real, para que el aviso compare con lo de hoy.
+    let fees = 0;
+    if (stripeConfigured()) {
+      const gw = stripeGateway();
+      fees = await importStripeFees(tx, gw, Math.floor(Date.parse("2026-01-01T00:00:00Z") / 1000));
+      await storeStripeBalance(tx, gw, todayIn(), await accountBalanceCents(tx, await stripeAccountId(tx), todayIn()));
+    }
     const off = r.balances.filter((b) => b.bankCents !== b.booksCents).length;
     const parts = [
       r.added ? `${r.added} transacciones nuevas por clasificar` : "No hay transacciones nuevas",
+      fees ? `${fees} comisión(es) de Stripe registradas` : null,
       off ? `${off} cuenta(s) con saldo distinto al del banco` : null,
       r.unlinked.length ? `sin enlazar: ${r.unlinked.join(", ")}` : null,
     ].filter(Boolean);
